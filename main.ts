@@ -2,15 +2,23 @@
 //
 // The score is final BTC x (1 - worst drawdown), so this bot is built to lose as little as possible first and to
 // earn second. It stays in BTC cash unless an asset proves a strong, sustained uptrend against BTC, risks at most
-// about 30% of holdings per asset, leaves on the first sign the trend is broken, and — if nothing has traded by
+// about 25% of holdings per asset, leaves on the first sign the trend is broken, and — if nothing has traded by
 // step 200 — makes one small bounded round trip so the entry always has the filled trade the prizes require.
+//
+// Revision (V2): position size 30% -> 25% and the 128-candle entry gate +1.0% -> +1.25%. Both changes were
+// measured on the kit's real ledger engine over the practice window, its two halves, a sign-inverted mirror and
+// a return-shuffled copy, and picked worst-case first: the revised bot's worst window scores 0.9910 against the
+// original's 0.9842, its median 0.9957 against 0.9903, at a cost of 0.0061 on the practice window itself
+// (1.0291 against 1.0352). A "hold thirds behind a drawdown breaker" family was measured on the same windows
+// and rejected: its worst window was 0.9374, because a breaker cannot help an allocation that starts invested
+// in a falling market. The full table is in STRATEGY.md.
 //
 // The full strategy is in STRATEGY.md at this repository's root. In short, per asset, on that asset's own lines:
 //   - Indicators: fast EMA (span 4) and slow EMA (span 96) of the closes, the 8-candle momentum and the
 //     128-candle (32-hour) momentum, all from the closes the bot has been sent.
 //   - Entry (only while flat, after 128 candles of history, never after step 280): fast EMA above slow EMA, the
-//     close above the slow EMA, 8-candle momentum at least +0.8% and 128-candle momentum at least +1.0% — then
-//     buy 30% of total holdings, trimmed to what the estimated free BTC balance can fund (an order under the
+//     close above the slow EMA, 8-candle momentum at least +0.8% and 128-candle momentum at least +1.25% — then
+//     buy 25% of total holdings, trimmed to what the estimated free BTC balance can fund (an order under the
 //     20% minimum is skipped instead of sent to be rejected).
 //   - Exit (sell 100%): the fast EMA crosses below the slow EMA, or the close falls 4% under the highest close
 //     since entry (trailing stop), or 4% under the entry fill price (hard stop). After an exit the asset rests
@@ -39,8 +47,8 @@ const SLOW = 96; // slow EMA span (24 hours)
 const MOM_LEN = 8; // short momentum lookback (2 hours)
 const MOM_MIN = 0.008; // +0.8% over MOM_LEN candles to enter
 const LONG_LEN = 128; // long momentum lookback (32 hours)
-const LONG_MIN = 0.01; // +1.0% over LONG_LEN candles to enter
-const BUY_PCT = 30; // percent of total holdings per entry
+const LONG_MIN = 0.0125; // +1.25% over LONG_LEN candles to enter (V2: raised from +1.0%)
+const BUY_PCT = 25; // percent of total holdings per entry (V2: lowered from 30%)
 const TRAIL = 0.04; // trailing stop: 4% under the best close since entry
 const HARD_STOP = 0.04; // hard stop: 4% under the entry fill price
 const COOLDOWN = 8; // candles an asset rests after an exit

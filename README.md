@@ -11,7 +11,7 @@ drawdown) over a 288-step window recorded after entries close.
 
 The strategy — *patient trend* — is capital preservation first: stay in cash unless an
 asset proves a strong, sustained uptrend (fast/slow EMA agreement plus +0.8% 2-hour and
-+1.0% 32-hour momentum), risk 30% of holdings per position, exit on a trend break or a 4%
++1.25% 32-hour momentum), risk 25% of holdings per position, exit on a trend break or a 4%
 trailing/hard stop, and fall back to one small bounded round trip if nothing has traded by
 step 200 so the entry always has the filled trade a prize requires. The full description is
 in [STRATEGY.md](STRATEGY.md).
