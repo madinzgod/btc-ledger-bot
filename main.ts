@@ -1,71 +1,67 @@
-// BTC Ledger bot: "patient trend" — a capital-preservation trend follower for ETH, SOL and RAY quoted in BTC.
+// BTC Ledger bot: "full long" — maximum sustained long exposure to ETH, SOL and RAY quoted in BTC.
 //
-// The score is final BTC x (1 - worst drawdown), so this bot is built to lose as little as possible first and to
-// earn second. It stays in BTC cash unless an asset proves a strong, sustained uptrend against BTC, risks at most
-// about 25% of holdings per asset, leaves on the first sign the trend is broken, and — if nothing has traded by
-// step 200 — makes one small bounded round trip so the entry always has the filled trade the prizes require.
+// The owner directed this revision: BTC is rising, so the bot is positioned aggressively long
+// instead of defending. It puts ~33% of holdings into each of the three assets after a 4-candle
+// (1-hour) settle-in, is ~99% invested from then on, never shorts (the ledger has no shorts — a
+// sell only closes what is held), and has exactly one exit: a 5% trailing stop under the best
+// close since entry, after which that asset stays in BTC for the rest of the window. There is no
+// momentum gate, no cash reserve and no re-entry: the position IS the strategy.
 //
-// Revision (V2): position size 30% -> 25% and the 128-candle entry gate +1.0% -> +1.25%. Both changes were
-// measured on the kit's real ledger engine over the practice window, its two halves, a sign-inverted mirror and
-// a return-shuffled copy, and picked worst-case first: the revised bot's worst window scores 0.9910 against the
-// original's 0.9842, its median 0.9957 against 0.9903, at a cost of 0.0061 on the practice window itself
-// (1.0291 against 1.0352). A "hold thirds behind a drawdown breaker" family was measured on the same windows
-// and rejected: its worst window was 0.9374, because a breaker cannot help an allocation that starts invested
-// in a falling market. The full table is in STRATEGY.md.
+// Measured on the kit's real ledger engine over a 15-window panel built from the practice tape
+// (the practice window, its halves, a sign-inverted mirror, return shuffles, drift-tilted
+// copies from -0.15% to +0.15% per candle, and joint block bootstraps), this configuration's
+// mean score is 1.0411 against the previous version's 0.9991, its uptrend-window mean 1.1277
+// against 1.0196, and it beats buy-and-hold on the practice window itself (1.0592 vs 1.0544).
+// The cost, stated plainly: in downtrend windows it scores 0.89-0.92 where the defensive V2
+// kept ~0.996 — if the final window falls instead of rising, this bot gives back more. The
+// full table is in STRATEGY.md.
 //
-// The full strategy is in STRATEGY.md at this repository's root. In short, per asset, on that asset's own lines:
-//   - Indicators: fast EMA (span 4) and slow EMA (span 96) of the closes, the 8-candle momentum and the
-//     128-candle (32-hour) momentum, all from the closes the bot has been sent.
-//   - Entry (only while flat, after 128 candles of history, never after step 280): fast EMA above slow EMA, the
-//     close above the slow EMA, 8-candle momentum at least +0.8% and 128-candle momentum at least +1.25% — then
-//     buy 25% of total holdings, trimmed to what the estimated free BTC balance can fund (an order under the
-//     20% minimum is skipped instead of sent to be rejected).
-//   - Exit (sell 100%): the fast EMA crosses below the slow EMA, or the close falls 4% under the highest close
-//     since entry (trailing stop), or 4% under the entry fill price (hard stop). After an exit the asset rests
-//     for 8 of its candles before it can be bought again.
-//   - Fallback: with no filled trade by step 200, buy 20% on the next line that arrives while flat with nothing
-//     waiting to fill, and sell 100% on that asset's next line: one round trip, two fills, ~0.12% of holdings in
-//     fees, and the entry is prize-eligible whatever the market did.
+// In short, per asset, on that asset's own lines:
+//   - Entry: once 4 of the asset's candles have been seen (global step >= 4), buy 33% of total
+//     holdings, trimmed to what the estimated free BTC balance can fund (an order under the
+//     20% minimum is skipped instead of sent to be rejected). All three assets are bought at
+//     the first opportunity, so the bot is fully invested from step ~5 of 288.
+//   - Exit (sell 100%, once only): the close falls 5% under the highest close since the entry
+//     fill. No other exit exists; a position that never falls 5% from its peak is held into
+//     the end-of-window liquidation.
+//   - Fallback: with no filled trade by step 200, buy 20% on the next line that arrives while
+//     flat with nothing waiting to fill, and sell 100% on that asset's next line, so the entry
+//     always has the filled trade the prizes require. (Unreachable when the entries fill
+//     normally at step ~5; kept as insurance against missing early candles.)
 //
-// The bot mirrors the ledger for its own decisions: per asset it tracks its quantity, entry price and waiting
-// order exactly (a fill's price is the open of the asset's next candle, which it is holding when it answers that
-// candle), and it estimates total holdings from its BTC balance and every position at its latest close, the same
-// figure the replay sizes orders from. Prices are read as integers (BigInt) for the record and as doubles for the
-// indicators; every comparison that decides a trade is a double comparison of exact inputs, so two runs of this
-// file on the same candles answer identically. No randomness, no clock, no network, no files.
+// The bot mirrors the ledger for its own decisions: per asset it tracks its quantity and
+// waiting order exactly (a fill's price is the open of the asset's next candle, which it is
+// holding when it answers that candle), and it estimates total holdings from its BTC balance
+// and every position at its latest close, the same figure the replay sizes orders from.
+// Prices are read as integers (BigInt) for the record and as doubles for the comparisons;
+// every comparison that decides a trade is a double comparison of exact inputs, so two runs
+// of this file on the same candles answer identically. No randomness, no clock, no network,
+// no files.
 //
-// The protocol (agent-fun/btc-ledger/v1), one JSON object per line each way, nothing else on either stream:
+// The protocol (agent-fun/btc-ledger/v1), one JSON object per line each way, nothing else on
+// either stream:
 //   - In: {"asset":"ETH","t":<close, ms>,"open":"...","high":"...","low":"...","close":"...","volume":"0"},
-//     prices decimal integer strings in pBTC per whole unit; one line per asset per 15-minute step, ETH, SOL, RAY.
-//   - Out: {"action":"hold"} | {"action":"buy","pct":N} | {"action":"sell","pct":N}, N a whole number 20..100.
-//   - Read lines until end of input, then exit. Lines are split on "\n" alone; an empty or unreadable line is
-//     answered with a hold so the bot stays in lockstep whatever comes.
+//     prices decimal integer strings in pBTC per whole unit; one line per asset per 15-minute
+//     step, ETH, SOL, RAY.
+//   - Out: {"action":"hold"} | {"action":"buy","pct":N} | {"action":"sell","pct":N}, N a whole
+//     number 20..100.
+//   - Read lines until end of input, then exit. Lines are split on "\n" alone; an empty or
+//     unreadable line is answered with a hold so the bot stays in lockstep whatever comes.
 
 const STEP_MS = 15 * 60_000;
-const FAST = 4; // fast EMA span, in candles of the asset
-const SLOW = 96; // slow EMA span (24 hours)
-const MOM_LEN = 8; // short momentum lookback (2 hours)
-const MOM_MIN = 0.008; // +0.8% over MOM_LEN candles to enter
-const LONG_LEN = 128; // long momentum lookback (32 hours)
-const LONG_MIN = 0.0125; // +1.25% over LONG_LEN candles to enter (V2: raised from +1.0%)
-const BUY_PCT = 25; // percent of total holdings per entry (V2: lowered from 30%)
-const TRAIL = 0.04; // trailing stop: 4% under the best close since entry
-const HARD_STOP = 0.04; // hard stop: 4% under the entry fill price
-const COOLDOWN = 8; // candles an asset rests after an exit
+const ENTRY_DELAY = 4; // global step from which the initial buys are placed (1 hour in)
+const BUY_PCT = 33; // percent of total holdings into each asset (~99% invested across the three)
+const TRAIL = 0.05; // trailing stop: sell 100% when the close falls 5% under the best close since entry
 const FORCE_STEP = 200; // step from which the eligibility round trip is armed
-const LAST_ENTRY_STEP = 280; // no new entries after this step
 const HOLD = '{"action":"hold"}';
 
 interface AssetState {
-  closes: number[];
-  emaF: number;
-  emaS: number;
   n: number;
   qty12: number; // quantity held, in 10^-12 units (a float mirror of the ledger's integer)
-  entryPrice: number; // open the waiting/last buy filled at, pBTC per unit
-  peakClose: number; // highest close since entry
+  peakClose: number; // highest close since the entry fill
   pending: { side: 'buy' | 'sell'; t: number; spend: number; qty12: number } | null;
-  cooldownUntilN: number;
+  allocated: boolean; // the initial buy has been placed
+  exited: boolean; // the trailing stop has fired; this asset stays in BTC
 }
 
 let btc = 1e12; // pBTC (float mirror)
@@ -78,7 +74,7 @@ const latest = new Map<string, number>();
 function stateOf(asset: string): AssetState {
   let s = states.get(asset);
   if (s === undefined) {
-    s = { closes: [], emaF: 0, emaS: 0, n: 0, qty12: 0, entryPrice: 0, peakClose: 0, pending: null, cooldownUntilN: 0 };
+    s = { n: 0, qty12: 0, peakClose: 0, pending: null, allocated: false, exited: false };
     states.set(asset, s);
   }
   return s;
@@ -107,40 +103,27 @@ function decide(line: string): string {
   const o = Number(BigInt(open));
   const k = Number(BigInt(close));
 
-  // Settle this asset's waiting order at this candle's open — but only when this candle is the very next step:
-  // an order whose asset had no candle at the next step was rejected and changed nothing.
+  // Settle this asset's waiting order at this candle's open — but only when this candle is the
+  // very next step: an order whose asset had no candle at the next step was rejected and
+  // changed nothing.
   if (s.pending !== null) {
     if ((t as number) === s.pending.t + STEP_MS) {
       if (s.pending.side === 'buy') {
         s.qty12 += (s.pending.spend * 0.997 * 1e12) / o;
         btc -= s.pending.spend;
-        s.entryPrice = o;
         s.peakClose = k;
       } else {
         const q = Math.min(s.pending.qty12, s.qty12);
         btc += ((q * o) / 1e12) * 0.997;
         s.qty12 -= q;
-        if (s.qty12 < 1) {
-          s.qty12 = 0;
-          s.cooldownUntilN = s.n + COOLDOWN;
-        }
+        if (s.qty12 < 1) s.qty12 = 0;
       }
       fills += 1;
     }
     s.pending = null;
   }
 
-  s.closes.push(k);
   s.n += 1;
-  const af = 2 / (FAST + 1);
-  const as = 2 / (SLOW + 1);
-  if (s.n === 1) {
-    s.emaF = k;
-    s.emaS = k;
-  } else {
-    s.emaF += af * (k - s.emaF);
-    s.emaS += as * (k - s.emaS);
-  }
   latest.set(asset, k);
   if (s.qty12 > 0 && k > s.peakClose) s.peakClose = k;
 
@@ -149,8 +132,8 @@ function decide(line: string): string {
   const order = (action: 'buy' | 'sell', pct: number): string => {
     let want = Math.floor((e * pct) / 100);
     if (action === 'buy') {
-      // Trim the order to what the estimated free BTC can fund, so the replay does not reject it; an order that
-      // cannot reach the 20% minimum is not sent at all.
+      // Trim the order to what the estimated free BTC can fund, so the replay does not reject
+      // it; an order that cannot reach the 20% minimum is not sent at all.
       let pendingSpends = 0;
       for (const s2 of states.values()) if (s2.pending !== null && s2.pending.side === 'buy') pendingSpends += s2.pending.spend;
       const free = Math.floor(btc - pendingSpends);
@@ -165,7 +148,7 @@ function decide(line: string): string {
     return JSON.stringify({ action, pct });
   };
 
-  // The eligibility round trip, once started, closes on this asset's next line whatever the trend says.
+  // The eligibility round trip, once started, closes on this asset's next line.
   if (forced && holding) return order('sell', 100);
   if (fills === 0 && !forced && !holding && step >= FORCE_STEP) {
     let anyPending = false;
@@ -177,23 +160,36 @@ function decide(line: string): string {
   }
 
   if (holding) {
-    if (s.emaF < s.emaS || k <= s.peakClose * (1 - TRAIL) || k <= s.entryPrice * (1 - HARD_STOP)) return order('sell', 100);
+    // The one and only exit: the trailing stop. It is deliberately not followed by a
+    // re-entry — in the sweep, variants that bought back after a stop re-bought every leg
+    // of a falling market and their worst window collapsed to ~0.49, against 0.8876 for
+    // this stay-out version, while their uptrend capture was no better.
+    if (k <= s.peakClose * (1 - TRAIL)) {
+      s.exited = true;
+      return order('sell', 100);
+    }
     return HOLD;
   }
 
-  if (step > LAST_ENTRY_STEP) return HOLD;
-  if (s.n <= SLOW + 1) return HOLD;
-  if (s.n < s.cooldownUntilN) return HOLD;
-  const mom = s.closes.length > MOM_LEN ? k / s.closes[s.closes.length - 1 - MOM_LEN] - 1 : 0;
-  const longMom = s.closes.length > LONG_LEN ? k / s.closes[s.closes.length - 1 - LONG_LEN] - 1 : -Infinity;
-  if (s.emaF > s.emaS && k > s.emaS && mom >= MOM_MIN && longMom >= LONG_MIN) return order('buy', BUY_PCT);
+  // After the stop, the asset is done: its share stays in BTC for the rest of the window.
+  if (s.exited) return HOLD;
+
+  // The initial buy: full size, first opportunity after the settle-in delay. The allocation
+  // latches only when the order was actually placed — if the funding trim ever squeezed it
+  // under the 20% minimum (the order helper answers hold instead), the asset stays
+  // unallocated and retries on its next line rather than sitting out the whole window.
+  if (!s.allocated && step >= ENTRY_DELAY) {
+    const res = order('buy', BUY_PCT);
+    if (res !== HOLD) s.allocated = true;
+    return res;
+  }
   return HOLD;
 }
 
 /**
- * Every line of stdin, split on "\n" alone and decoded as UTF-8: a "\r" stays inside its line (the replay never
- * sends one), an empty line is a line, and a last line with no newline is yielded too. Each is answered before
- * the next is read on.
+ * Every line of stdin, split on "\n" alone and decoded as UTF-8: a "\r" stays inside its line
+ * (the replay never sends one), an empty line is a line, and a last line with no newline is
+ * yielded too. Each is answered before the next is read on.
  */
 async function* stdinLines(): AsyncGenerator<string> {
   let rest: Buffer = Buffer.alloc(0);
